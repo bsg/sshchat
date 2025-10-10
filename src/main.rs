@@ -11,18 +11,6 @@ use crate::framebuffer::Framebuffer;
 
 mod framebuffer;
 
-const MOTD: &str = "\x1b[38;5;124m
- ██░ ██ ▓█████  ██▓     ██▓     ▒█████  \r
-▓██░ ██▒▓█   ▀ ▓██▒    ▓██▒    ▒██▒  ██▒\r
-▒██▀▀██░▒███   ▒██░    ▒██░    ▒██░  ██▒\r
-░▓█ ░██ ▒▓█  ▄ ▒██░    ▒██░    ▒██   ██░\r
-░▓█▒░██▓░▒████▒░██████▒░██████▒░ ████▓▒░\r
- ▒ ░░▒░▒░░ ▒░ ░░ ▒░▓  ░░ ▒░▓  ░░ ▒░▒░▒░ \r
- ▒ ░▒░ ░ ░ ░  ░░ ░ ▒  ░░ ░ ▒  ░  ░ ▒ ▒░ \r
- ░  ░░ ░   ░     ░ ░     ░ ░   ░ ░ ░ ▒  \r
- ░  ░  ░   ░  ░    ░  ░    ░  ░    ░ ░  \r\x1b[0m
-";
-
 #[tokio::main]
 async fn main() {
     env_logger::builder()
@@ -44,6 +32,7 @@ async fn main() {
     let config = Arc::new(config);
     let mut sh = Server {
         clients: Arc::new(Mutex::new(HashMap::new())),
+        message_logs: Arc::new(Mutex::new(HashMap::new())),
         id: 0,
         term_size: (0, 0),
         framebuffer: Framebuffer::new(0, 0),
@@ -63,6 +52,7 @@ struct User {
 
 struct Server {
     clients: Arc<Mutex<HashMap<usize, (ChannelId, russh::server::Handle)>>>,
+    message_logs: Arc<Mutex<HashMap<usize, Vec<Message>>>>,
     id: usize,
     term_size: (u32, u32),
     framebuffer: Framebuffer,
@@ -75,6 +65,7 @@ impl server::Server for Server {
     fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self {
         let s = Self {
             clients: self.clients.clone(),
+            message_logs: self.message_logs.clone(),
             id: self.id,
             term_size: (0, 0),
             framebuffer: Framebuffer::new(0, 0),
@@ -102,7 +93,8 @@ impl server::Handler for Server {
         {
             let mut clients = self.clients.lock().await;
             clients.insert(self.id, (channel.id(), session.handle()));
-            channel.data(MOTD.as_bytes()).await.unwrap();
+            let mut message_logs = self.message_logs.lock().await;
+            message_logs.insert(self.id, Vec::new());
         }
         Ok(true)
     }
@@ -137,7 +129,12 @@ impl server::Handler for Server {
                 self.read_buf.pop();
             }
             [b'\r'] => {
-                println!("recv'd: {}", self.read_buf.clone());
+                for log in self.message_logs.lock().await.values_mut() {
+                    log.push(Message::Chat {
+                        user: self.user.as_ref().unwrap().name.clone(),
+                        body: self.read_buf.clone(),
+                    });
+                }
                 self.read_buf.clear();
             }
             data => {
@@ -147,12 +144,7 @@ impl server::Handler for Server {
             }
         }
 
-        self.framebuffer.putstr("foo", 5, 9, Some(11), None);
-        self.framebuffer.putstr("bar", 10, 10, Some(0), Some(10));
-        self.framebuffer.putstr("baz", 20, 5, None, Some(50));
-        self.framebuffer.with_buffer_as_slice(|buf| {
-            session.data(channel, buf.into()).unwrap();
-        });
+        self.render(channel, session).await;
 
         Ok(())
     }
@@ -172,6 +164,8 @@ impl server::Handler for Server {
             .resize(col_width as usize, row_height as usize);
         self.term_size = (col_width, row_height);
         session.channel_success(channel).unwrap();
+        session.data(channel, "\x1b[?25l".into()).unwrap(); // hide cursor
+        self.render(channel, session).await;
         Ok(())
     }
 
@@ -188,6 +182,7 @@ impl server::Handler for Server {
             .resize(col_width as usize, row_height as usize);
         self.term_size = (col_width, row_height);
         session.channel_success(channel).unwrap();
+        self.render(channel, session).await;
         Ok(())
     }
 }
@@ -201,4 +196,47 @@ impl Drop for Server {
             clients.remove(&id);
         });
     }
+}
+
+impl Server {
+    async fn render(&mut self, channel: ChannelId, session: &mut Session) {
+        self.framebuffer.clear();
+
+        for (y, msg) in self
+            .message_logs
+            .lock()
+            .await
+            .get(&self.id)
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            match msg {
+                Message::Server { body } => todo!(),
+                Message::Chat { user, body } => {
+                    self.framebuffer
+                        .putstr(&format!("[{}] ", user), 0, y, Some(202), None);
+                    self.framebuffer.putstr(body, user.len() + 3, y, None, None);
+                }
+            }
+        }
+
+        self.framebuffer.putstr(
+            &format!("> {}", self.read_buf),
+            0,
+            self.term_size.1 as usize - 1,
+            None,
+            None,
+        );
+
+        session
+            .data(channel, self.framebuffer.as_vec().into())
+            .unwrap();
+    }
+}
+
+#[derive(Clone)]
+enum Message {
+    Server { body: String },
+    Chat { user: String, body: String },
 }

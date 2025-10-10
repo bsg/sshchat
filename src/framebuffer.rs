@@ -7,11 +7,15 @@ pub struct Char {
 
 pub struct Framebuffer {
     buffer: Vec<Vec<Char>>,
+    size: (usize, usize),
 }
 
 impl Framebuffer {
     pub fn new(w: usize, h: usize) -> Self {
-        let mut fb = Framebuffer { buffer: Vec::new() };
+        let mut fb = Framebuffer {
+            buffer: Vec::new(),
+            size: (w, h),
+        };
         fb.resize(w, h);
         fb
     }
@@ -29,6 +33,7 @@ impl Framebuffer {
             }
             self.buffer.push(line);
         }
+        self.size = (w, h);
     }
 
     pub fn putc(
@@ -50,6 +55,14 @@ impl Framebuffer {
         }
     }
 
+    pub fn clear(&mut self) {
+        for y in 0..self.size.1 {
+            for x in 0..self.size.0 {
+                self.putc(' ', x, y, None, None);
+            }
+        }
+    }
+
     pub fn putstr(
         &mut self,
         str: &str,
@@ -64,13 +77,14 @@ impl Framebuffer {
         }
     }
 
-    pub fn with_buffer_as_slice<T: FnMut(&[u8])>(&mut self, mut f: T) {
+    pub fn as_vec(&mut self) -> Vec<u8> {
         let mut buffer: Vec<u8> = Vec::new();
         let mut current_fg_color: Option<u8> = None;
         let mut current_bg_color: Option<u8> = None;
         let mut bytes = [0; 4];
 
         for line in &self.buffer {
+            buffer.extend_from_slice(b"\r\n");
             for c in line {
                 if c.fg_color != current_fg_color {
                     current_fg_color = c.fg_color;
@@ -90,9 +104,8 @@ impl Framebuffer {
                 c.ch.encode_utf8(&mut bytes);
                 buffer.extend_from_slice(&bytes[0..num_bytes]);
             }
-            buffer.extend_from_slice(b"\r\n");
         }
 
-        f(&buffer);
+        buffer
     }
 }
