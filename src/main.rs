@@ -3,11 +3,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use russh::server::{self, Msg, Server as _, Session};
-use russh::{Channel, ChannelId, CryptoVec, Preferred};
+use russh::{Channel, ChannelId, Preferred};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
-const MOTD: &str = "\x1b[0;31m
+use crate::framebuffer::Framebuffer;
+
+mod framebuffer;
+
+const MOTD: &str = "\x1b[38;5;124m
  ██░ ██ ▓█████  ██▓     ██▓     ▒█████  \r
 ▓██░ ██▒▓█   ▀ ▓██▒    ▓██▒    ▒██▒  ██▒\r
 ▒██▀▀██░▒███   ▒██░    ▒██░    ▒██░  ██▒\r
@@ -16,13 +20,13 @@ const MOTD: &str = "\x1b[0;31m
  ▒ ░░▒░▒░░ ▒░ ░░ ▒░▓  ░░ ▒░▓  ░░ ▒░▒░▒░ \r
  ▒ ░▒░ ░ ░ ░  ░░ ░ ▒  ░░ ░ ▒  ░  ░ ▒ ▒░ \r
  ░  ░░ ░   ░     ░ ░     ░ ░   ░ ░ ░ ▒  \r
- ░  ░  ░   ░  ░    ░  ░    ░  ░    ░ ░  \r
+ ░  ░  ░   ░  ░    ░  ░    ░  ░    ░ ░  \r\x1b[0m
 ";
 
 #[tokio::main]
 async fn main() {
     env_logger::builder()
-        .filter_level(log::LevelFilter::Debug)
+        .filter_level(log::LevelFilter::Error)
         .init();
 
     let config = russh::server::Config {
@@ -41,6 +45,10 @@ async fn main() {
     let mut sh = Server {
         clients: Arc::new(Mutex::new(HashMap::new())),
         id: 0,
+        term_size: (0, 0),
+        framebuffer: Framebuffer::new(0, 0),
+        read_buf: String::new(),
+        user: None,
     };
 
     let socket = TcpListener::bind(("0.0.0.0", 2222)).await.unwrap();
@@ -49,27 +57,32 @@ async fn main() {
     server.await.unwrap()
 }
 
-#[derive(Clone)]
+struct User {
+    name: String,
+}
+
 struct Server {
     clients: Arc<Mutex<HashMap<usize, (ChannelId, russh::server::Handle)>>>,
     id: usize,
-}
-
-impl Server {
-    async fn post(&mut self, data: CryptoVec) {
-        let mut clients = self.clients.lock().await;
-        for (id, (channel, s)) in clients.iter_mut() {
-            if *id != self.id {
-                let _ = s.data(*channel, data.clone()).await;
-            }
-        }
-    }
+    term_size: (u32, u32),
+    framebuffer: Framebuffer,
+    read_buf: String,
+    user: Option<User>,
 }
 
 impl server::Server for Server {
     type Handler = Self;
     fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self {
-        let s = self.clone();
+        let s = Self {
+            clients: self.clients.clone(),
+            id: self.id,
+            term_size: (0, 0),
+            framebuffer: Framebuffer::new(0, 0),
+            read_buf: String::new(),
+            user: Some(User {
+                name: format!("user_{}", self.id),
+            }),
+        };
         self.id += 1;
         s
     }
@@ -94,21 +107,9 @@ impl server::Handler for Server {
         Ok(true)
     }
 
-    // async fn auth_publickey(
-    //     &mut self,
-    //     _: &str,
-    //     _key: &ssh_key::PublicKey,
-    // ) -> Result<server::Auth, Self::Error> {
-    //     Ok(server::Auth::Accept)
-    // }
-
-    // async fn auth_openssh_certificate(
-    //     &mut self,
-    //     _user: &str,
-    //     _certificate: &Certificate,
-    // ) -> Result<server::Auth, Self::Error> {
-    //     Ok(server::Auth::Accept)
-    // }
+    async fn auth_none(&mut self, _: &str) -> Result<server::Auth, Self::Error> {
+        Ok(server::Auth::Accept)
+    }
 
     async fn auth_password(
         &mut self,
@@ -128,35 +129,66 @@ impl server::Handler for Server {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        // Sending Ctrl+C ends the session and disconnects the client
-        if data == [3] {
-            return Err(russh::Error::Disconnect);
+        match data {
+            // Ctrl+C
+            [3] => return Err(russh::Error::Disconnect),
+            // Backspace | Del
+            [8] | [127] => {
+                self.read_buf.pop();
+            }
+            [b'\r'] => {
+                println!("recv'd: {}", self.read_buf.clone());
+                self.read_buf.clear();
+            }
+            data => {
+                if data[0] >= b' ' {
+                    self.read_buf.push_str(str::from_utf8(data).unwrap());
+                }
+            }
         }
 
-        let data = CryptoVec::from(format!("Got data: {}\r\n", String::from_utf8_lossy(data)));
-        self.post(data.clone()).await;
-        session.data(channel, data)?;
+        self.framebuffer.putstr("foo", 5, 9, Some(11), None);
+        self.framebuffer.putstr("bar", 10, 10, Some(0), Some(10));
+        self.framebuffer.putstr("baz", 20, 5, None, Some(50));
+        self.framebuffer.with_buffer_as_slice(|buf| {
+            session.data(channel, buf.into()).unwrap();
+        });
+
         Ok(())
     }
 
-    async fn tcpip_forward(
+    async fn pty_request(
         &mut self,
-        address: &str,
-        port: &mut u32,
+        channel: ChannelId,
+        _term: &str,
+        col_width: u32,
+        row_height: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _modes: &[(russh::Pty, u32)],
         session: &mut Session,
-    ) -> Result<bool, Self::Error> {
-        let handle = session.handle();
-        let address = address.to_string();
-        let port = *port;
-        tokio::spawn(async move {
-            let channel = handle
-                .channel_open_forwarded_tcpip(address, port, "1.2.3.4", 1234)
-                .await
-                .unwrap();
-            let _ = channel.data(&b"Hello from a forwarded port"[..]).await;
-            let _ = channel.eof().await;
-        });
-        Ok(true)
+    ) -> Result<(), Self::Error> {
+        self.framebuffer
+            .resize(col_width as usize, row_height as usize);
+        self.term_size = (col_width, row_height);
+        session.channel_success(channel).unwrap();
+        Ok(())
+    }
+
+    async fn window_change_request(
+        &mut self,
+        channel: ChannelId,
+        col_width: u32,
+        row_height: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.framebuffer
+            .resize(col_width as usize, row_height as usize);
+        self.term_size = (col_width, row_height);
+        session.channel_success(channel).unwrap();
+        Ok(())
     }
 }
 

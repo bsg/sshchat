@@ -1,0 +1,98 @@
+#[derive(Clone, Copy)]
+pub struct Char {
+    pub ch: char,
+    pub fg_color: Option<u8>,
+    pub bg_color: Option<u8>,
+}
+
+pub struct Framebuffer {
+    buffer: Vec<Vec<Char>>,
+}
+
+impl Framebuffer {
+    pub fn new(w: usize, h: usize) -> Self {
+        let mut fb = Framebuffer { buffer: Vec::new() };
+        fb.resize(w, h);
+        fb
+    }
+
+    pub fn resize(&mut self, w: usize, h: usize) {
+        self.buffer.clear();
+        for _ in 0..h {
+            let mut line = Vec::new();
+            for _ in 0..w {
+                line.push(Char {
+                    ch: ' ',
+                    fg_color: None,
+                    bg_color: None,
+                });
+            }
+            self.buffer.push(line);
+        }
+    }
+
+    pub fn putc(
+        &mut self,
+        c: char,
+        x: usize,
+        y: usize,
+        fg_color: Option<u8>,
+        bg_color: Option<u8>,
+    ) {
+        if let Some(line) = self.buffer.get_mut(y)
+            && let Some(t) = line.get_mut(x)
+        {
+            *t = Char {
+                ch: c,
+                fg_color,
+                bg_color,
+            };
+        }
+    }
+
+    pub fn putstr(
+        &mut self,
+        str: &str,
+        mut x: usize,
+        y: usize,
+        fg_color: Option<u8>,
+        bg_color: Option<u8>,
+    ) {
+        for c in str.chars() {
+            self.putc(c, x, y, fg_color, bg_color);
+            x += 1;
+        }
+    }
+
+    pub fn with_buffer_as_slice<T: FnMut(&[u8])>(&mut self, mut f: T) {
+        let mut buffer: Vec<u8> = Vec::new();
+        let mut current_fg_color: Option<u8> = None;
+        let mut current_bg_color: Option<u8> = None;
+        let mut bytes = [0; 4];
+
+        for line in &self.buffer {
+            for c in line {
+                if c.fg_color != current_fg_color {
+                    current_fg_color = c.fg_color;
+                    buffer.extend_from_slice(
+                        format!("\x1b[38;5;{}m", current_fg_color.unwrap_or(255)).as_bytes(),
+                    );
+                }
+
+                if c.bg_color != current_bg_color {
+                    current_bg_color = c.bg_color;
+                    buffer.extend_from_slice(
+                        format!("\x1b[48;5;{}m", current_bg_color.unwrap_or(0)).as_bytes(),
+                    );
+                }
+
+                let num_bytes = c.ch.len_utf8();
+                c.ch.encode_utf8(&mut bytes);
+                buffer.extend_from_slice(&bytes[0..num_bytes]);
+            }
+            buffer.extend_from_slice(b"\r\n");
+        }
+
+        f(&buffer);
+    }
+}
