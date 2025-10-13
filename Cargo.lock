@@ -336,6 +336,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "chat"
+version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "log",
+ "rand_core 0.9.3",
+ "run",
+ "russh",
+ "tokio",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.42"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1070,18 +1082,6 @@ dependencies = [
  "libc",
  "wasi 0.11.1+wasi-snapshot-preview1",
  "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "mud"
-version = "0.1.0"
-dependencies = [
- "env_logger",
- "log",
- "rand_core 0.9.3",
- "run",
- "russh",
- "tokio",
 ]
 
 [[package]]
