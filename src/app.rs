@@ -1,10 +1,8 @@
 use std::sync::Arc;
 
-use crate::{Event, Message, NoLock, Session};
+use crate::{Event, Message, Session};
 
-pub async fn event_loop(session: Arc<NoLock<Session>>) {
-    let session = session.get_mut();
-
+pub async fn event_loop(session: &mut Session) {
     while let Some(event) = session.rx.as_mut().unwrap().recv().await {
         match event {
             Event::MessageReceived { msg } => {
@@ -22,9 +20,15 @@ pub async fn event_loop(session: Arc<NoLock<Session>>) {
                     .into();
                     session.read_buf.clear();
 
-                    for tx in session.txs.read().await.values() {
-                        let _ = tx.send(Event::MessageReceived { msg: msg.clone() }).await;
-                    }
+                    let txs = session.txs.clone();
+                    tokio::spawn(async move {
+                        for tx in txs.read().await.values() {
+                            tx.try_send(Event::MessageReceived { msg: msg.clone() })
+                                .expect("queue full");
+                        }
+                    });
+
+                    continue; // because we've just queued a MessageReceived for ourselves
                 }
                 crate::Input::Char(c) => {
                     session.read_buf.push(c);
@@ -51,14 +55,16 @@ pub async fn event_loop(session: Arc<NoLock<Session>>) {
             }
         }
 
-        let read_buf = session.read_buf.clone();
-        let term_size = session.term_size;
-        session
-            .framebuffer
-            .putstr(&format!("> {}", read_buf), 0, term_size.1 - 1, None, None);
+        session.framebuffer.putstr(
+            &format!("> {}", session.read_buf),
+            0,
+            session.term_size.1 - 1,
+            None,
+            None,
+        );
 
         session
-            .ssh_ch
+            .ssh_tx
             .as_mut()
             .unwrap()
             .data(session.framebuffer.as_vec().as_slice())

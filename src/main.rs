@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use russh::server::{self, Msg, Server as _};
-use russh::{Channel, ChannelId, Preferred};
+use russh::{Channel, ChannelId, ChannelWriteHalf, Preferred};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, RwLock, mpsc};
 
@@ -36,7 +36,7 @@ async fn main() {
         id: 0,
         clients: Arc::new(Mutex::new(HashMap::new())),
         session: Arc::new(NoLock::new(Session {
-            ssh_ch: None,
+            ssh_tx: None,
             rx: None,
             txs: RwLock::new(HashMap::new()).into(),
             message_log: Vec::new(),
@@ -65,12 +65,8 @@ impl<T> NoLock<T> {
         NoLock { c: v.into() }
     }
 
-    pub fn get(&self) -> &T {
-        unsafe { &*self.c.get() }
-    }
-
     #[allow(clippy::mut_from_ref)]
-    pub fn get_mut(&self) -> &mut T {
+    pub fn get(&self) -> &mut T {
         unsafe { &mut *self.c.get() }
     }
 }
@@ -80,7 +76,7 @@ struct User {
 }
 
 struct Session {
-    ssh_ch: Option<Channel<Msg>>,
+    ssh_tx: Option<ChannelWriteHalf<Msg>>,
     rx: Option<mpsc::Receiver<Event>>,
     txs: Arc<RwLock<HashMap<usize, mpsc::Sender<Event>>>>,
     message_log: Vec<Arc<Message>>,
@@ -97,9 +93,8 @@ impl Session {
             .await
             .get(&receiver)
             .unwrap()
-            .send(event)
-            .await
-            .unwrap();
+            .try_send(event)
+            .expect("queue full") // XXX
     }
 }
 
@@ -116,7 +111,7 @@ impl server::Server for Server {
             id: self.id,
             clients: self.clients.clone(),
             session: Arc::new(NoLock::new(Session {
-                ssh_ch: None,
+                ssh_tx: None,
                 rx: None,
                 txs: self.session.get().txs.clone(),
                 message_log: Vec::new(),
@@ -145,17 +140,17 @@ impl server::Handler for Server {
         session: &mut server::Session,
     ) -> Result<bool, Self::Error> {
         let mut clients = self.clients.lock().await;
-        let s = self.session.get_mut();
+        let s = self.session.get();
         clients.insert(self.id, (channel.id(), session.handle()));
 
-        let (tx, rx) = mpsc::channel(1024);
+        let (tx, rx) = mpsc::channel(128);
         s.rx = Some(rx);
         s.txs.write().await.insert(self.id, tx);
-        s.ssh_ch = Some(channel);
+        s.ssh_tx = Some(channel.split().1);
 
         let sref = self.session.clone();
-        tokio::spawn(async {
-            app::event_loop(sref).await;
+        tokio::spawn(async move {
+            app::event_loop(sref.get()).await;
         });
 
         Ok(true)
@@ -171,7 +166,7 @@ impl server::Handler for Server {
         data: &[u8],
         _session: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        let session = self.session.get_mut();
+        let session = self.session.get();
         let input = match data {
             // Ctrl+C
             [3] => return Err(russh::Error::Disconnect),
@@ -198,7 +193,7 @@ impl server::Handler for Server {
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
         self.session
-            .get_mut()
+            .get()
             .send_event(
                 self.id,
                 Event::Resize {
@@ -207,6 +202,7 @@ impl server::Handler for Server {
                 },
             )
             .await;
+
         session.channel_success(channel).unwrap();
         // TODO wanna move this over to the app side?
         session.data(channel, "\x1b[?25l".into()).unwrap(); // hide cursor
@@ -224,7 +220,7 @@ impl server::Handler for Server {
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
         self.session
-            .get_mut()
+            .get()
             .send_event(
                 self.id,
                 Event::Resize {
@@ -235,7 +231,6 @@ impl server::Handler for Server {
             .await;
 
         session.channel_success(channel).unwrap();
-
         Ok(())
     }
 }
