@@ -10,6 +10,7 @@ use tokio::sync::{Mutex, RwLock, mpsc};
 
 use crate::framebuffer::Framebuffer;
 
+mod app;
 mod framebuffer;
 
 #[tokio::main]
@@ -83,10 +84,23 @@ struct Session {
     rx: Option<mpsc::Receiver<Event>>,
     txs: Arc<RwLock<HashMap<usize, mpsc::Sender<Event>>>>,
     message_log: Vec<Arc<Message>>,
-    term_size: (u32, u32),
+    term_size: (usize, usize),
     framebuffer: Framebuffer,
     read_buf: String,
     user: Option<User>,
+}
+
+impl Session {
+    pub async fn send_event(&self, receiver: usize, event: Event) {
+        self.txs
+            .read()
+            .await
+            .get(&receiver)
+            .unwrap()
+            .send(event)
+            .await
+            .unwrap();
+    }
 }
 
 struct Server {
@@ -141,7 +155,7 @@ impl server::Handler for Server {
 
         let sref = self.session.clone();
         tokio::spawn(async {
-            event_loop(sref).await;
+            app::event_loop(sref).await;
         });
 
         Ok(true)
@@ -151,62 +165,23 @@ impl server::Handler for Server {
         Ok(server::Auth::Accept)
     }
 
-    async fn auth_password(
-        &mut self,
-        user: &str,
-        password: &str,
-    ) -> Result<server::Auth, Self::Error> {
-        if user == "crud" && password == "123" {
-            Ok(server::Auth::Accept)
-        } else {
-            Ok(server::Auth::reject())
-        }
-    }
-
     async fn data(
         &mut self,
         _channel: ChannelId,
         data: &[u8],
         _session: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        let s = self.session.get_mut();
-        match data {
+        let session = self.session.get_mut();
+        let input = match data {
             // Ctrl+C
             [3] => return Err(russh::Error::Disconnect),
             // Backspace | Del
-            [8] | [127] => {
-                s.read_buf.pop();
-            }
-            [b'\r'] => {
-                let msg = Message::Chat {
-                    user: s.user.as_ref().unwrap().name.clone(),
-                    body: s.read_buf.clone(),
-                };
-                s.read_buf.clear();
+            [8] | [127] => Input::Backspace,
+            [b'\r'] => Input::Enter,
+            data => Input::Char(str::from_utf8(data).unwrap().chars().nth(0).unwrap()),
+        };
 
-                for tx in s.txs.read().await.values() {
-                    let _ = tx
-                        .send(Event::MessageReceived {
-                            msg: msg.clone().into(),
-                        })
-                        .await;
-                }
-            }
-            data => {
-                if data[0] >= b' ' {
-                    s.read_buf.push_str(str::from_utf8(data).unwrap());
-                }
-            }
-        }
-
-        s.txs
-            .read()
-            .await
-            .get(&self.id)
-            .unwrap()
-            .send(Event::Refresh)
-            .await
-            .unwrap();
+        session.send_event(self.id, Event::Input { input }).await;
 
         Ok(())
     }
@@ -222,21 +197,19 @@ impl server::Handler for Server {
         _modes: &[(russh::Pty, u32)],
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        let s = self.session.get_mut();
-        s.framebuffer
-            .resize(col_width as usize, row_height as usize);
-        s.term_size = (col_width, row_height);
+        self.session
+            .get_mut()
+            .send_event(
+                self.id,
+                Event::Resize {
+                    w: col_width as usize,
+                    h: row_height as usize,
+                },
+            )
+            .await;
         session.channel_success(channel).unwrap();
+        // TODO wanna move this over to the app side?
         session.data(channel, "\x1b[?25l".into()).unwrap(); // hide cursor
-
-        s.txs
-            .read()
-            .await
-            .get(&self.id)
-            .unwrap()
-            .send(Event::Refresh)
-            .await
-            .unwrap();
 
         Ok(())
     }
@@ -250,20 +223,18 @@ impl server::Handler for Server {
         _pix_height: u32,
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        let s = self.session.get_mut();
-        s.framebuffer
-            .resize(col_width as usize, row_height as usize);
-        s.term_size = (col_width, row_height);
-        session.channel_success(channel).unwrap();
+        self.session
+            .get_mut()
+            .send_event(
+                self.id,
+                Event::Resize {
+                    w: col_width as usize,
+                    h: row_height as usize,
+                },
+            )
+            .await;
 
-        s.txs
-            .read()
-            .await
-            .get(&self.id)
-            .unwrap()
-            .send(Event::Refresh)
-            .await
-            .unwrap();
+        session.channel_success(channel).unwrap();
 
         Ok(())
     }
@@ -284,62 +255,19 @@ impl Drop for Server {
     }
 }
 
-async fn event_loop(session: Arc<NoLock<Session>>) {
-    let s = session.get_mut();
-
-    while let Some(event) = s.rx.as_mut().unwrap().recv().await {
-        let mut should_render = false;
-        match event {
-            Event::MessageReceived { msg } => {
-                s.message_log.push(msg);
-                should_render = true;
-            }
-            Event::Refresh => should_render = true,
-            Event::Input => todo!(),
-        }
-
-        if should_render {
-            s.framebuffer.clear();
-            for (y, msg) in s.message_log.iter().enumerate() {
-                match &**msg {
-                    Message::Server { .. } => todo!(),
-                    Message::Chat { user, body } => {
-                        s.framebuffer
-                            .putstr(&format!("[{}] ", user), 0, y, Some(202), None);
-                        s.framebuffer.putstr(body, user.len() + 3, y, None, None);
-                    }
-                }
-            }
-
-            let read_buf = s.read_buf.clone();
-            let term_size = s.term_size;
-            s.framebuffer.putstr(
-                &format!("> {}", read_buf),
-                0,
-                term_size.1 as usize - 1,
-                None,
-                None,
-            );
-
-            s.ssh_ch
-                .as_mut()
-                .unwrap()
-                .data(s.framebuffer.as_vec().as_slice())
-                .await
-                .unwrap();
-        }
-    }
-}
-
-#[derive(Clone)]
 enum Message {
     Server { body: String },
     Chat { user: String, body: String },
 }
 
-#[derive(Clone)]
+enum Input {
+    Backspace,
+    Enter,
+    Char(char),
+}
+
 enum Event {
-    Refresh, // FIXME this is temporary, need more specific event kinds for where this is used
-    Input,
+    Resize { w: usize, h: usize },
+    Input { input: Input },
     MessageReceived { msg: Arc<Message> },
 }
