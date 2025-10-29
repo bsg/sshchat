@@ -1,6 +1,138 @@
 use std::sync::Arc;
 
-use crate::{Event, Message, Session};
+use crate::{Event, Message, Session, framebuffer::Framebuffer};
+
+struct Rect {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+struct Pane<'a> {
+    framebuffer: &'a mut Framebuffer,
+    rect: Rect,
+    title: Option<&'a str>,
+}
+
+impl<'a> Pane<'a> {
+    // @nocommit return builder
+    pub fn new(framebuffer: &'a mut Framebuffer) -> Self {
+        Self {
+            framebuffer,
+            rect: Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            },
+            title: None,
+        }
+    }
+
+    pub fn with_pos(mut self, x: usize, y: usize) -> Self {
+        self.rect.x = x;
+        self.rect.y = y;
+        self
+    }
+
+    pub fn with_title(mut self, title: &'a str) -> Self {
+        self.title = Some(title);
+        self
+    }
+
+    pub fn with_width(mut self, w: usize) -> Self {
+        self.rect.w = w;
+        self
+    }
+
+    pub fn with_height(mut self, h: usize) -> Self {
+        self.rect.h = h;
+        self
+    }
+
+    pub fn inner_width(&self) -> usize {
+        self.rect.w - 2
+    }
+
+    pub fn inner_height(&self) -> usize {
+        self.rect.h - 2
+    }
+
+    pub fn build(self) -> Self {
+        self.framebuffer
+            .putc('╭', self.rect.x, self.rect.y, Some(202), None);
+        for x_offset in 1..self.rect.w - 1 {
+            self.framebuffer
+                .putc('─', self.rect.x + x_offset, self.rect.y, Some(202), None);
+        }
+        self.framebuffer.putc(
+            '╮',
+            self.rect.x + self.rect.w - 1,
+            self.rect.y,
+            Some(202),
+            None,
+        );
+        for y_offset in 1..self.rect.h - 1 {
+            self.framebuffer
+                .putc('│', self.rect.x, self.rect.y + y_offset, Some(202), None);
+            self.framebuffer.putc(
+                '│',
+                self.rect.x + self.rect.w - 1,
+                self.rect.y + y_offset,
+                Some(202),
+                None,
+            );
+        }
+        self.framebuffer.putc(
+            '╰',
+            self.rect.x,
+            self.rect.y + self.rect.h - 1,
+            Some(202),
+            None,
+        );
+        for x_offset in 1..self.rect.w - 1 {
+            self.framebuffer.putc(
+                '─',
+                self.rect.x + x_offset,
+                self.rect.y + self.rect.h - 1,
+                Some(202),
+                None,
+            );
+        }
+        self.framebuffer.putc(
+            '╯',
+            self.rect.x + self.rect.w - 1,
+            self.rect.y + self.rect.h - 1,
+            Some(202),
+            None,
+        );
+
+        if let Some(title) = self.title {
+            self.framebuffer
+                .putstr(title, self.rect.x + 2, self.rect.y, Some(202), None);
+        }
+
+        self
+    }
+
+    pub fn putstr(
+        &mut self,
+        str: &str,
+        x: usize,
+        y: usize,
+        fg_color: Option<u8>,
+        bg_color: Option<u8>,
+    ) {
+        self.framebuffer.putstr(
+            str,
+            self.rect.x + x + 1,
+            self.rect.y + y + 1,
+            fg_color,
+            bg_color,
+        );
+    }
+}
 
 pub async fn event_loop(session: &mut Session) {
     while let Some(event) = session.rx.as_mut().unwrap().recv().await {
@@ -41,24 +173,25 @@ pub async fn event_loop(session: &mut Session) {
         }
 
         session.framebuffer.clear();
+        let mut pane = Pane::new(&mut session.framebuffer)
+            .with_title("Pane #1")
+            .with_pos(2, 2)
+            .with_width(session.term_size.0 - 4)
+            .with_height(session.term_size.1 - 4)
+            .build();
         for (y, msg) in session.message_log.iter().enumerate() {
             match &**msg {
                 Message::Server { .. } => todo!(),
                 Message::Chat { user, body } => {
-                    session
-                        .framebuffer
-                        .putstr(&format!("[{}] ", user), 0, y, Some(202), None);
-                    session
-                        .framebuffer
-                        .putstr(body, user.len() + 3, y, None, None);
+                    pane.putstr(&format!("[{}] ", user), 0, y, Some(202), None);
+                    pane.putstr(body, user.len() + 3, y, None, None);
                 }
             }
         }
-
-        session.framebuffer.putstr(
+        pane.putstr(
             &format!("> {}", session.read_buf),
             0,
-            session.term_size.1 - 1,
+            pane.inner_height() - 1,
             None,
             None,
         );
