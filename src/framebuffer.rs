@@ -1,8 +1,8 @@
 #[derive(Clone, Copy)]
 pub struct Char {
     pub ch: char,
-    pub fg_color: Option<u8>,
-    pub bg_color: Option<u8>,
+    pub fg_color: Option<(u8, u8, u8)>,
+    pub bg_color: Option<(u8, u8, u8)>,
 }
 
 pub struct Framebuffer {
@@ -41,8 +41,8 @@ impl Framebuffer {
         c: char,
         x: usize,
         y: usize,
-        fg_color: Option<u8>,
-        bg_color: Option<u8>,
+        fg_color: Option<(u8, u8, u8)>,
+        bg_color: Option<(u8, u8, u8)>,
     ) {
         if let Some(line) = self.buffer.get_mut(y)
             && let Some(t) = line.get_mut(x)
@@ -68,8 +68,8 @@ impl Framebuffer {
         str: &str,
         mut x: usize,
         y: usize,
-        fg_color: Option<u8>,
-        bg_color: Option<u8>,
+        fg_color: Option<(u8, u8, u8)>,
+        bg_color: Option<(u8, u8, u8)>,
     ) {
         for c in str.chars() {
             self.putc(c, x, y, fg_color, bg_color);
@@ -77,26 +77,35 @@ impl Framebuffer {
         }
     }
 
-    pub fn as_vec(&mut self) -> Vec<u8> {
+    pub fn as_ansi_escaped_vec(&mut self) -> Vec<u8> {
         let mut buffer: Vec<u8> = Vec::new();
-        let mut current_fg_color: Option<u8> = None;
-        let mut current_bg_color: Option<u8> = None;
+        let mut current_fg_color: (u8, u8, u8) = (255, 255, 255);
+        let mut current_bg_color: (u8, u8, u8) = (0, 0, 0);
         let mut bytes = [0; 4];
 
         for line in &self.buffer {
-            buffer.extend_from_slice(b"\r\n");
+            // https://github.com/contour-terminal/vt-extensions/blob/master/synchronized-output.md
+            buffer.extend_from_slice(b"\x1b[?2026h\r\n");
             for c in line {
-                if c.fg_color != current_fg_color {
-                    current_fg_color = c.fg_color;
+                if c.fg_color != Some(current_fg_color) {
+                    current_fg_color = c.fg_color.unwrap_or((255, 255, 255));
                     buffer.extend_from_slice(
-                        format!("\x1b[38;5;{}m", current_fg_color.unwrap_or(255)).as_bytes(),
+                        format!(
+                            "\x1b[38;2;{};{};{}m",
+                            current_fg_color.0, current_fg_color.1, current_fg_color.2
+                        )
+                        .as_bytes(),
                     );
                 }
 
-                if c.bg_color != current_bg_color {
-                    current_bg_color = c.bg_color;
+                if c.bg_color != Some(current_bg_color) {
+                    current_bg_color = c.bg_color.unwrap_or((0, 0, 0));
                     buffer.extend_from_slice(
-                        format!("\x1b[48;5;{}m", current_bg_color.unwrap_or(0)).as_bytes(),
+                        format!(
+                            "\x1b[48;2;{};{};{}m",
+                            current_bg_color.0, current_bg_color.1, current_bg_color.2
+                        )
+                        .as_bytes(),
                     );
                 }
 
@@ -106,6 +115,7 @@ impl Framebuffer {
             }
         }
 
+        buffer.extend_from_slice(b"\x1b[?2026l");
         buffer
     }
 }

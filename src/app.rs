@@ -2,6 +2,9 @@ use std::sync::Arc;
 
 use crate::{Event, Message, Session, framebuffer::Framebuffer};
 
+const RED: (u8, u8, u8) = (255, 0, 0);
+const ORANGE: (u8, u8, u8) = (0xFF, 0x66, 0x00);
+
 struct Rect {
     pub x: usize,
     pub y: usize,
@@ -61,26 +64,26 @@ impl<'a> Pane<'a> {
 
     pub fn build(self) -> Self {
         self.framebuffer
-            .putc('╭', self.rect.x, self.rect.y, Some(202), None);
+            .putc('╭', self.rect.x, self.rect.y, Some(ORANGE), None);
         for x_offset in 1..self.rect.w - 1 {
             self.framebuffer
-                .putc('─', self.rect.x + x_offset, self.rect.y, Some(202), None);
+                .putc('─', self.rect.x + x_offset, self.rect.y, Some(ORANGE), None);
         }
         self.framebuffer.putc(
             '╮',
             self.rect.x + self.rect.w - 1,
             self.rect.y,
-            Some(202),
+            Some(ORANGE),
             None,
         );
         for y_offset in 1..self.rect.h - 1 {
             self.framebuffer
-                .putc('│', self.rect.x, self.rect.y + y_offset, Some(202), None);
+                .putc('│', self.rect.x, self.rect.y + y_offset, Some(ORANGE), None);
             self.framebuffer.putc(
                 '│',
                 self.rect.x + self.rect.w - 1,
                 self.rect.y + y_offset,
-                Some(202),
+                Some(ORANGE),
                 None,
             );
         }
@@ -88,7 +91,7 @@ impl<'a> Pane<'a> {
             '╰',
             self.rect.x,
             self.rect.y + self.rect.h - 1,
-            Some(202),
+            Some(ORANGE),
             None,
         );
         for x_offset in 1..self.rect.w - 1 {
@@ -96,7 +99,7 @@ impl<'a> Pane<'a> {
                 '─',
                 self.rect.x + x_offset,
                 self.rect.y + self.rect.h - 1,
-                Some(202),
+                Some(ORANGE),
                 None,
             );
         }
@@ -104,13 +107,13 @@ impl<'a> Pane<'a> {
             '╯',
             self.rect.x + self.rect.w - 1,
             self.rect.y + self.rect.h - 1,
-            Some(202),
+            Some(ORANGE),
             None,
         );
 
         if let Some(title) = self.title {
             self.framebuffer
-                .putstr(title, self.rect.x + 2, self.rect.y, Some(202), None);
+                .putstr(title, self.rect.x + 2, self.rect.y, Some(ORANGE), None);
         }
 
         self
@@ -121,8 +124,8 @@ impl<'a> Pane<'a> {
         str: &str,
         x: usize,
         y: usize,
-        fg_color: Option<u8>,
-        bg_color: Option<u8>,
+        fg_color: Option<(u8, u8, u8)>,
+        bg_color: Option<(u8, u8, u8)>,
     ) {
         self.framebuffer.putstr(
             str,
@@ -175,15 +178,15 @@ pub async fn event_loop(session: &mut Session) {
         session.framebuffer.clear();
         let mut pane = Pane::new(&mut session.framebuffer)
             .with_title("Pane #1")
-            .with_pos(2, 2)
-            .with_width(session.term_size.0 - 4)
-            .with_height(session.term_size.1 - 4)
+            .with_pos(1, 1)
+            .with_width(session.term_size.0 - 2)
+            .with_height(session.term_size.1 - 2)
             .build();
         for (y, msg) in session.message_log.iter().enumerate() {
             match &**msg {
                 Message::Server { .. } => todo!(),
                 Message::Chat { user, body } => {
-                    pane.putstr(&format!("[{}] ", user), 0, y, Some(202), None);
+                    pane.putstr(&format!("[{}] ", user), 0, y, Some(ORANGE), None);
                     pane.putstr(body, user.len() + 3, y, None, None);
                 }
             }
@@ -200,7 +203,7 @@ pub async fn event_loop(session: &mut Session) {
             .ssh_tx
             .as_mut()
             .unwrap()
-            .data(session.framebuffer.as_vec().as_slice())
+            .data(session.framebuffer.as_ansi_escaped_vec().as_slice())
             .await
             .unwrap();
     }
